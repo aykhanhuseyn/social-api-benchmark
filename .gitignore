@@ -1,0 +1,12 @@
+.logs/
+.sync/
+results/*
+!results/summary.md
+!results/summary.json
+!results/dashboard/
+bench/.tmp/
+**/target/
+**/node_modules/
+**/bin/
+**/obj/
+.DS_Store

@@ -1,0 +1,207 @@
+# One stack for dev and benchmark.
+#   Infra:  docker compose -f infra/docker-compose.yml up -d postgres redis minio
+#   An app: docker compose -f infra/docker-compose.yml --profile go up -d --build app-go
+#   Bench:  bench/run.sh (starts ONE app at a time + nginx + k6)
+#
+# Resource budget (Docker VM = 12 vCPU / ~7.7 GiB):
+#   app 2 CPU / 1 GiB  (SAME for every language)
+#   postgres 3 / 2 GiB, redis 1 / 256 MiB, minio 2 / 1 GiB, nginx 2 / 256 MiB, k6 4 / 2 GiB
+name: social
+
+x-app-env: &app-env
+  PORT: "8080"
+  DB_POOL_MAX: "20"
+  S3_ENDPOINT: http://minio:9000
+  S3_ACCESS_KEY: minioadmin
+  S3_SECRET_KEY: minioadmin
+  S3_REGION: us-east-1
+  JWT_SECRET: ${JWT_SECRET:-bench-secret-0123456789abcdef0123456789abcdef}
+
+x-app: &app
+  cpus: 2
+  mem_limit: 1g
+  memswap_limit: 1g
+  ulimits:
+    nofile: { soft: 65536, hard: 65536 }
+  restart: "no"
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    minio: { condition: service_healthy }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    cpus: 3
+    mem_limit: 2g
+    memswap_limit: 2g
+    shm_size: 512m
+    environment:
+      POSTGRES_USER: social
+      POSTGRES_PASSWORD: social
+      POSTGRES_DB: postgres
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=1536MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - synchronous_commit=on
+      - -c
+      - statement_timeout=30s
+      # OLTP: many small concurrent queries; parallel workers only add CPU contention under load
+      - -c
+      - max_parallel_workers_per_gather=0
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db:/db:ro
+    ports: ["56432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U social -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    cpus: 1
+    mem_limit: 256m
+    memswap_limit: 256m
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "200mb", "--maxmemory-policy", "allkeys-lru", "--databases", "16"]
+    ports: ["56379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  minio:
+    # Official minio/minio images are no longer published; pgsty/minio is a community build of the same server.
+    image: ${MINIO_IMAGE:-pgsty/minio:latest}
+    # 2 CPU / 1 GiB: uploads in the cpu workload must not be limited by storage.
+    # bench/run.sh wipes this volume before every cpu workload, so each app starts with empty storage.
+    cpus: 2
+    mem_limit: 1g
+    memswap_limit: 1g
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_SCANNER_SPEED: slowest
+      # default request limit is derived from container memory and returns HTTP 429 at ~500 puts/s
+      MINIO_API_REQUESTS_MAX: "10000"
+      MINIO_API_REQUESTS_DEADLINE: 30s
+    volumes:
+      - miniodata:/data
+    ports: ["59000:9000", "59001:9001"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live || mc ready local || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  nginx:
+    image: nginx:1.29-alpine
+    cpus: 2
+    mem_limit: 256m
+    memswap_limit: 256m
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports: ["8080:80"]
+    profiles: ["bench", "nginx"]
+
+  k6:
+    image: grafana/k6:latest
+    # 4 CPU so the load generator is not the bottleneck on the cached workload (limits are caps, not reservations)
+    cpus: 4
+    mem_limit: 2g
+    memswap_limit: 2g
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - ../bench:/bench
+    working_dir: /bench
+    entrypoint: ["k6"]
+    profiles: ["bench"]
+
+  # ---------------------------------------------------------------- apps
+  # Each app has the network alias "app" so nginx can find the one that runs.
+  # Only ONE app runs during a benchmark.
+  app-bun:
+    <<: *app
+    build: ../apps/bun
+    profiles: ["bun"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://social:social@postgres:5432/social_bun
+      REDIS_URL: redis://redis:6379/0
+      S3_BUCKET: social-bun
+    ports: ["8081:8080"]
+    networks: { default: { aliases: [app] } }
+
+  app-go:
+    <<: *app
+    build: ../apps/go
+    profiles: ["go"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://social:social@postgres:5432/social_go
+      REDIS_URL: redis://redis:6379/1
+      S3_BUCKET: social-go
+    ports: ["8082:8080"]
+    networks: { default: { aliases: [app] } }
+
+  app-rust:
+    <<: *app
+    build: ../apps/rust
+    profiles: ["rust"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://social:social@postgres:5432/social_rust
+      REDIS_URL: redis://redis:6379/2
+      S3_BUCKET: social-rust
+    ports: ["8083:8080"]
+    networks: { default: { aliases: [app] } }
+
+  app-java:
+    <<: *app
+    build: ../apps/java
+    profiles: ["java"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://social:social@postgres:5432/social_java
+      REDIS_URL: redis://redis:6379/3
+      S3_BUCKET: social-java
+    ports: ["8084:8080"]
+    networks: { default: { aliases: [app] } }
+
+  app-csharp:
+    <<: *app
+    build: ../apps/csharp
+    profiles: ["csharp"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://social:social@postgres:5432/social_csharp
+      REDIS_URL: redis://redis:6379/4
+      S3_BUCKET: social-csharp
+    ports: ["8085:8080"]
+    networks: { default: { aliases: [app] } }
+
+volumes:
+  pgdata:
+  miniodata:

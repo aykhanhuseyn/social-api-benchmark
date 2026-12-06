@@ -1,0 +1,46 @@
+[package]
+name = "social-rust"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[[bin]]
+name = "social-rust"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "multipart", "macros"] }
+# Own accept loop (main.rs): HTTP/1.1 only, header-read / idle timeout, graceful shutdown.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-graceful", "service", "http1"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "sync"] }
+tokio-postgres = { version = "0.7", features = ["with-time-0_3"] }
+deadpool-postgres = { version = "0.15", features = ["rt_tokio_1"] }
+redis = { version = "1", default-features = false, features = ["tokio-comp", "connection-manager"] }
+rust-s3 = { version = "0.39", default-features = false, features = ["with-tokio", "fail-on-err"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+bcrypt = "0.19"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+pdf-writer = "0.15"
+sha2 = "0.11"
+uuid = { version = "1", features = ["v4"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `time` (already used by rust-s3) instead of chrono (RUSTSEC-2026-0543: chrono unmaintained).
+time = { version = "0.3", default-features = false, features = ["std"] }
+mimalloc = { version = "0.1", default-features = false }
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }
+bytes = "1"
+form_urlencoded = "1"
+fast_image_resize = { version = "6", default-features = false, features = ["image"] }
+jpeg-encoder = "0.7.1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# unwind (default): a panic in one request (e.g. inside an image decoder) kills only that task /
+# connection instead of aborting the whole process.
+panic = "unwind"
+strip = true

@@ -1,0 +1,6 @@
+lang,stack,image_mb,startup_ms,idle_mem_mib
+Bun,Bun 1.4 · Bun.serve ×2 workers · Bun.sql · sharp · pdfkit,354.2,434,59.5
+Go,Go 1.25 · net/http · pgx · x/image · fpdf,24.7,390,19.3
+Rust,Rust 1.97 · axum/hyper · tokio-postgres · image + fast_image_resize · pdf-writer,57.1,437,19.3
+Java,Java 25 · Spring Boot 3.5 MVC + virtual threads · JDBC/Hikari · ImageIO · PDFBox,597.5,2767,563.7
+C#,.NET 10 · ASP.NET Core Minimal API · Npgsql · SkiaSharp · PdfPig,221.4,876,128.8
